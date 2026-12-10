@@ -10,7 +10,7 @@ HUSH='davidblackcn.maibot-maihush-plugin'
 IDENTITY='davidblackcn.maibot-maiidentity-plugin'
 
 
-async def run_cases(work,supervisor,manager,call,configs,stream,scope,driver,model_calls):
+async def run_cases(work,supervisor,manager,call,configs,stream,scope,driver,model_calls,local):
     from src.chat.message_receive.message import SessionMessage
     from src.common.data_models.mai_message_data_model import MessageInfo,UserInfo,GroupInfo
     from src.common.data_models.message_component_data_model import MessageSequence,TextComponent
@@ -93,7 +93,6 @@ async def run_cases(work,supervisor,manager,call,configs,stream,scope,driver,mod
     configs['maibot-maihush-plugin']['management']={'source':'identity'}
     configs['maibot-maihush-plugin']['groups']=[]
     cases.append('native_per_group_authorization_and_incremental_discovery')
-    configs['maibot-maihush-plugin']['social']={'enabled':True,'task_name':'joint-test'}
     await reload('maibot-maihush-plugin',HUSH)
     import sqlite3, json
     # The preceding manual unmute has a finite social cooldown. Reset only
@@ -119,6 +118,33 @@ async def run_cases(work,supervisor,manager,call,configs,stream,scope,driver,mod
     assert await supervisor.reload_plugins([HUSH],reason='lifecycle-restart')
     assert (await state())['soft']=='SOFT_SILENT'
     cases.append('unload_storage_close_and_soft_deadline_restore')
+    from src.webui.routers.chat.service import create_message_data
+    from src.chat.message_receive.bot import MessageBase, RouteKeyFactory
+    local_session=await chat_manager.get_or_create_session('internal','owner',None,account_id='self')
+    async def local_command(text,relayed=False):
+        data=create_message_data(text,'owner','主人')
+        if relayed:
+            data['message_info']['additional_config']['relayed_by_plugin']='fixture'
+        route=RouteKeyFactory.from_message_dict({**data,'platform':'internal'})
+        msg=SessionMessage.from_maim_message(MessageBase.from_dict(data),route_key=route)
+        msg.session_id=local_session.session_id
+        msg.processed_plain_text=text
+        executor,groups,_=component_query_service.find_command_by_text(text)
+        return await executor(message=msg,matched_groups=groups,plugin_config={})
+    assert (await local_command('/maihush'))[0] and 'status' in local.texts[-1]
+    assert (await local_command('/maihush status'))[0] and '正常聊天' in local.texts[-1]
+    assert (await local_command('/maihush mute 1m'))[0] and local.texts[-1]=='好，我先安静 1 分钟。'
+    assert not await send_service.text_to_stream('ordinary local reply',local_session.session_id)
+    deliveries=len(local.calls)
+    await local_command('/maihush renew 3m')
+    local_state=(await call(HUSH,'get_public_constraints',{'stream_id':local_session.session_id}))['data']
+    assert local_state['remaining_seconds']>120 and len(local.calls)==deliveries
+    await local_command('/maihush unmute',relayed=True)
+    assert not await send_service.text_to_stream('still quiet',local_session.session_id)
+    assert (await local_command('/maihush unmute'))[0]
+    assert await send_service.text_to_stream('local reply',local_session.session_id)
+    assert (await state())['soft']=='SOFT_SILENT' and (await state())['hard']=='NONE'
+    cases.append('webui_owner_commands_local_silence_and_qq_isolation')
     return {'passed':True,'host':os.environ['MAIBOT_HOST_VERSION'],
             'sdk':importlib.metadata.version('maibot-plugin-sdk'),'cases':cases,
             'counted_driver_deliveries':len(driver.calls),'synthetic_model_calls':len(model_calls),

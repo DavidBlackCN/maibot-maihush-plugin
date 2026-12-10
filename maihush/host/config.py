@@ -19,7 +19,7 @@ class Strict(PluginConfigBase):
 
 class Route(Strict):
     enabled: bool = False
-    platform: Literal['qq'] = 'qq'
+    platform: Literal['qq', 'internal'] = 'qq'
     adapter_namespace: str = 'synthetic-test-adapter'
     bot_account_id: str = '123456789'
     route_scope: str = 'synthetic-test-scope'
@@ -34,6 +34,10 @@ class Route(Strict):
             raise ValueError('route_scope must be exact; empty means Host scope=None')
         if not self.adapter_namespace or not self.stream_id:
             raise ValueError('explicit route identity required')
+        if self.platform == 'internal':
+            if (self.bot_account_id, self.group_id, self.route_scope, self.admin_accounts, self.other_bot_accounts) != ('self', '', '', ['owner'], []):
+                raise ValueError('expected the private WebUI owner session')
+            return self
         accounts = [self.bot_account_id, self.group_id, *self.admin_accounts, *self.other_bot_accounts]
         if any(not re.fullmatch(r'[1-9][0-9]{4,19}', a) for a in accounts):
             raise ValueError('canonical QQ strings required')
@@ -171,8 +175,8 @@ class Management(Strict):
 
 
 class Social(Strict):
-    enabled: bool = Field(False, description='理解明确对机器人提出的安静或恢复邀请，需要模型任务', json_schema_extra={'label': '自然劝静'})
-    task_name: str = Field('', description='填写 MaiBot 已配置的模型任务名', json_schema_extra={'label': '模型任务'})
+    enabled: bool = Field(True, description='理解对麦麦提出的安静或恢复聊天请求', json_schema_extra={'label': '自然劝静'})
+    task_name: str = Field('utils', description='默认使用 MaiBot 的工具模型任务 utils', json_schema_extra={'label': '模型任务'})
     max_seconds: int = Field(300, ge=60, le=300, description='单次自然劝静最长秒数', json_schema_extra={'label': '最长劝静时间'})
 
 
@@ -219,7 +223,7 @@ class MaiHushConfig(Strict):
     default_minutes: int = Field(20, ge=1, le=1440, description='管理员命令未填写时长时采用，最长 24 小时', json_schema_extra={'label': '默认静音分钟'})
     social: Social = Field(default_factory=Social)
     reply: Reply = Field(default_factory=Reply)
-    autonomous_enabled: bool = Field(False, description='实验性：连续多次发言且占比高时短暂减少发言，默认关闭', json_schema_extra={'label': '自动减少发言'})
+    autonomous_enabled: bool = Field(False, description='群里近期发言大多来自麦麦时，自动减少发言一分钟', json_schema_extra={'label': '自动减少发言'})
 
     @model_validator(mode='after')
     def settings(self):

@@ -30,7 +30,7 @@ def route_for(config, message, *, outbound=False):
         if isinstance(group,dict) and MaiHushConfig.model_validate(config.selection).scope.includes(group.get('group_id')):
             raise Denied('ROUTE_UNAVAILABLE')
     # Positive exclusion precedes parsing fields irrelevant to this account.
-    candidates=[r for r in config.routes if config.enabled and r.enabled]
+    candidates=[r for r in config.routes if r.enabled and (route or not isinstance(platform,str) or r.platform==platform)]
     if not candidates: return None
     if not route:
         for key,attr in [('account_id','bot_account_id'),('scope','route_scope')]:
@@ -51,6 +51,10 @@ def route_for(config, message, *, outbound=False):
             raise Denied('MALFORMED_ROUTE')
         if not isinstance(platform,str): raise Denied('MALFORMED_ROUTE')
         return None
+    if route.platform == 'internal':
+        if (platform, message.get('account_id'), message.get('scope'), group) != ('internal', 'self', None, None):
+            raise Denied('SCOPE_MISMATCH')
+        return route
     if not isinstance(group,dict) or (platform,message.get('account_id'),message.get('scope'),group.get('group_id')) != (route.platform,route.bot_account_id,route.route_scope or None,route.group_id):
         raise Denied('SCOPE_MISMATCH')
     return route
@@ -64,8 +68,11 @@ def evidence(config, message, envelope=None):
     actor=user.get('user_id'); mid=message.get('message_id')
     flags=[message.get(k,False) for k in ('is_bot','is_system','is_notify','is_mai_message')]
     additional=info.get('additional_config',{})
+    if route.platform == 'internal' and isinstance(additional,dict) and additional.get('relayed_by_plugin'):
+        raise Denied('UNTRUSTED_CONTEXT')
     flags += [additional.get(k,False) for k in ('is_bot','is_system','is_notify','is_mai_message')] if isinstance(additional,dict) else [True]
-    if any(type(x) is not bool or x for x in flags) or not isinstance(actor,str) or not re.fullmatch(r'[1-9][0-9]{4,19}',actor) or actor in [route.bot_account_id,*route.other_bot_accounts] or not isinstance(mid,str) or not 1<=len(mid)<=256:
+    valid_actor = actor == 'owner' if route.platform == 'internal' else isinstance(actor,str) and re.fullmatch(r'[1-9][0-9]{4,19}',actor)
+    if any(type(x) is not bool or x for x in flags) or not valid_actor or actor in [route.bot_account_id,*route.other_bot_accounts] or not isinstance(mid,str) or not 1<=len(mid)<=256:
         raise Denied('UNTRUSTED_CONTEXT')
     segments=message.get('raw_message')
     if not isinstance(segments,list) or any(not isinstance(x,dict) for x in segments): raise Denied('UNTRUSTED_CONTEXT')

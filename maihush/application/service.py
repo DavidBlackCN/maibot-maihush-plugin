@@ -31,7 +31,7 @@ class Service:
                 restored=[]
                 for binding in saved:
                     if any(r.stream_id==binding[5] for r in config.routes): continue
-                    if binding[0]=='qq' and settings.scope.includes(binding[4]):
+                    if binding[0]=='internal' or (binding[0]=='qq' and settings.scope.includes(binding[4])):
                         restored.append(bind(settings,platform=binding[0],account=binding[2],
                             scope=binding[3],group=binding[4],stream=binding[5]))
                 config=config.model_copy(update={'routes':[*config.routes,*restored]})

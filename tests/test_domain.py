@@ -36,7 +36,8 @@ def test_sdk_config_generation():
     p=MaiHushPlugin(); assert p.build_default_config()['groups']==[]; assert p.build_config_schema()['sections']
     from maihush.host.config import MaiHushConfig as UserConfig
     cfg=UserConfig.model_validate(tomllib.loads((Path(__file__).parents[1]/'config.example.toml').read_text(encoding='utf8')))
-    assert not cfg.groups and not cfg.social.enabled
+    assert cfg == UserConfig() and cfg.social.enabled and cfg.social.task_name == 'utils'
+    assert not cfg.autonomous_enabled
 
 @pytest.mark.parametrize('field,value',[('stream_id','foreign'),('group_id','12345'),('platform','other'),('user_id','10002'),('text','/maihush unmute')])
 def test_envelope_cross_check(field,value):

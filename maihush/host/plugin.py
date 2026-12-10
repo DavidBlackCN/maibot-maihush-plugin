@@ -103,9 +103,6 @@ class MaiHushPlugin(MaiBotPlugin):
     async def on_load(self):
         self.settings=MaiHushConfig.model_validate(self.config.model_dump() if isinstance(self.config,MaiHushConfig) else self.config)
         self.active=await self.build_runtime(self.settings)
-        if self.active.decision.enabled:
-            tasks=await asyncio.wait_for(self.ctx.llm.get_available_models(),2)
-            if self.active.decision.task_name not in tasks: raise Denied('MODEL_TASK_UNAVAILABLE')
         self.executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix='maihush-store')
         try:
             self.service=await self.io(Service,self.ctx.paths.data_dir,self.active)
@@ -134,10 +131,12 @@ class MaiHushPlugin(MaiBotPlugin):
     def discover_for(self,message):
         if not self.ready or not self.active.enabled or not isinstance(message,dict) or self.active.selection is None: return None
         if self.discovery_task and not self.discovery_task.done(): return self.discovery_task
-        if self.active.route(message.get('session_id')) or message.get('platform')!='qq': return None
+        if self.active.route(message.get('session_id')): return None
         info=message.get('message_info')
         group=info.get('group_info') if isinstance(info,dict) else None
-        if not isinstance(group,dict) or not self.settings.scope.includes(group.get('group_id')): return None
+        if message.get('platform')=='internal':
+            if group is not None or message.get('account_id')!='self': return None
+        elif message.get('platform')!='qq' or not isinstance(group,dict) or not self.settings.scope.includes(group.get('group_id')): return None
         if time.monotonic()<self.discovery_after: return None
         self.discovery_after=time.monotonic()+2
         task=asyncio.create_task(self.refresh_routes()); self.discovery_task=task
@@ -182,8 +181,6 @@ class MaiHushPlugin(MaiBotPlugin):
         try:
             settings=MaiHushConfig.model_validate(config_data)
             new=await self.build_runtime(settings)
-            if new.decision.enabled:
-                if new.decision.task_name not in await asyncio.wait_for(self.ctx.llm.get_available_models(),2): raise Denied('MODEL_TASK_UNAVAILABLE')
         except Exception as exc:
             self.ctx.logger.error('MaiHush config rejected; old active configuration retained: %s',type(exc).__name__)
             return
@@ -205,7 +202,7 @@ class MaiHushPlugin(MaiBotPlugin):
                 from .routes import bind
                 routes=list(new.routes)
                 for route in self.active.routes:
-                    if settings.scope.includes(route.group_id) and not any(r.stream_id==route.stream_id for r in routes):
+                    if (route.platform=='internal' or settings.scope.includes(route.group_id)) and not any(r.stream_id==route.stream_id for r in routes):
                         routes.append(bind(settings,platform=route.platform,account=route.bot_account_id,
                             scope=route.route_scope,group=route.group_id,stream=route.stream_id))
                 new=type(new).model_validate({**new.model_dump(),'routes':[r.model_dump() for r in routes]})
@@ -267,7 +264,7 @@ class MaiHushPlugin(MaiBotPlugin):
             state=self.service.peek(route.stream_id)
             receipt=self.receipts.consume(message,state.version,self.service.revision)
             from .behavior import control,remember_receipt
-            delegated=control(self).get('defer_send_guard')
+            delegated=route.platform=='qq' and control(self).get('defer_send_guard')
             if receipt is not None:
                 if delegated: remember_receipt(self,message,receipt,state)
                 return receipt
@@ -298,7 +295,7 @@ class MaiHushPlugin(MaiBotPlugin):
                 a=self.active.autonomous
                 recent=[x for x in self.sent[route.stream_id] if now-x<=a.window_seconds]
                 people=sum(now-x<=a.window_seconds for x in self.inbound[route.stream_id])
-                if a.enabled and len(recent)>=a.min_successful_sends and len(recent)*100>=(len(recent)+people)*a.min_bot_share_percent:
+                if route.platform=='qq' and a.enabled and len(recent)>=a.min_successful_sends and len(recent)*100>=(len(recent)+people)*a.min_bot_share_percent:
                     tail=recent[-a.min_successful_sends:]
                     if all(b-c<=a.max_gap_seconds for c,b in zip(tail,tail[1:])):
                         await self.io(self.service.auto_restrain,route.stream_id,self.service.revision)
@@ -335,6 +332,7 @@ class MaiHushPlugin(MaiBotPlugin):
     async def administrator(self,e):
         route=self.active.route(e.stream)
         if route is None: return False
+        if route.platform=='internal': return e.actor=='owner'
         management=self.settings.management_for(route.group_id,route.bot_account_id,route.route_scope)
         if management.source=='local':
             return e.actor in management.admin_accounts and e.actor != route.bot_account_id
@@ -349,7 +347,7 @@ class MaiHushPlugin(MaiBotPlugin):
         except Exception:
             return False
 
-    @Command('maihush',pattern=r'^/maihush(?:\s[\s\S]*)?$',description='查看当前群状态，管理员静音或恢复聊天')
+    @Command('maihush',pattern=r'^/maihush(?:\s[\s\S]*)?$',description='查看当前会话状态，静音或恢复聊天')
     async def command(self,**kwargs):
         task=asyncio.current_task(); self.owned_tasks.add(task)
         try: return await self.handle_command(**kwargs)
@@ -367,12 +365,13 @@ class MaiHushPlugin(MaiBotPlugin):
                 raise Denied('SCOPE_MISMATCH')
             from .natural_commands import parts_for
             parts=parts_for(e.text)
+            if parts==['/maihush']: parts.append('help')
             if any(not p or any(ord(c)<32 for c in p) for p in parts) or len(parts) not in (2,3): raise Denied('INVALID_COMMAND')
             op=parts[1]
             if op in ('help','status') and len(parts)==2:
                 view=await self.io(self.service.public_summary,stream)
                 text=('/maihush status 查看状态；mute 20m 静音；renew 10m 续期；unmute 恢复聊天'
-                      if op=='help' else f"当前群：{view['reason']}，剩余 {duration_text(view['remaining_seconds'])}。"
+                      if op=='help' else f"当前会话：{view['reason']}，剩余 {duration_text(view['remaining_seconds'])}。"
                       +('自然劝静已开启。' if self.active.decision.enabled else '自然劝静未开启。'))
                 self.ctx.logger.info('MaiHush %s',text)
                 await self.ctx.send.text(text,stream); return True,None,2
@@ -380,8 +379,8 @@ class MaiHushPlugin(MaiBotPlugin):
             if not await self.administrator(e): raise Denied('PERMISSION_DENIED')
             if op=='diagnostics' and len(parts)==2:
                 route=self.active.route(e.stream)
-                management=self.settings.management_for(route.group_id,route.bot_account_id,route.route_scope)
-                text=f"MaiHush：{'正常' if self.service.health=='READY' else '异常 '+self.service.reason}；已识别 {len(self.active.routes)} 个群会话；当前群管理员来源：{management.source}。"
+                source='本地聊天室主人' if route.platform=='internal' else self.settings.management_for(route.group_id,route.bot_account_id,route.route_scope).source
+                text=f"MaiHush：{'正常' if self.service.health=='READY' else '异常 '+self.service.reason}；已识别 {len(self.active.routes)} 个会话；当前会话管理员来源：{source}。"
                 self.ctx.logger.info('%s',text)
                 await self.ctx.send.text(text,stream); return True,None,2
             if op not in ('mute','renew','unmute') or op=='renew' and len(parts)!=3 or op=='unmute' and len(parts)!=2: raise Denied('INVALID_COMMAND')
@@ -406,7 +405,7 @@ class MaiHushPlugin(MaiBotPlugin):
 
     @API('get_contract',version='1',public=True)
     async def get_contract(self,**kwargs):
-        return {'api_version':1,'ok':True,'data':{'contract_version':'1.2.0','plugin':'MaiHush','plugin_version':'0.4.5',**runtime_descriptor(),'hard_control':'local_command_only','administrator_source':'per_group','default_administrator_source':self.settings.management.source,'acknowledgement':'one_use_envelope','cross_plugin_write':'unsupported','guard_scope':'send_service_while_registered','autonomous_mode':'opt_in_restraint_only','recovery_policy':'bounded_social_invitation'},'error':None}
+        return {'api_version':1,'ok':True,'data':{'contract_version':'1.2.0','plugin':'MaiHush','plugin_version':'0.4.6',**runtime_descriptor(),'hard_control':'local_command_only','administrator_source':'per_group','default_administrator_source':self.settings.management.source,'acknowledgement':'one_use_envelope','cross_plugin_write':'unsupported','guard_scope':'send_service_while_registered','autonomous_mode':'opt_in_restraint_only','recovery_policy':'bounded_social_invitation'},'error':None}
 
     @API('get_state',version='1',public=True)
     async def get_state(self,**kwargs):

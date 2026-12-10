@@ -18,8 +18,8 @@ source = "identity"
 admin_accounts = []
 
 [social]
-enabled = false
-task_name = ""       # 开启前填写 MaiBot 已有的模型任务名
+enabled = true
+task_name = "utils"  # MaiBot 的工具模型任务
 max_seconds = 300   # 单次自然劝静最长时间，60–300 秒
 
 [reply]
