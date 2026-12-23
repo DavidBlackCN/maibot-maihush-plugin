@@ -2,7 +2,7 @@
 
 让麦麦在聊天里安静一会。管理员可以发命令定时静音，普通成员也可以对她说“麦麦，先安静一会”。
 
-当前版本 **0.4.6**，已适配 MaiBot 1.4.10／Plugin SDK 2.24.0。完整兼容范围见 [_manifest.json](_manifest.json)。
+当前版本 **0.4.7**，已适配 MaiBot 1.4.11／Plugin SDK 2.24.0。完整兼容范围见 [_manifest.json](_manifest.json)。
 
 ## 安装与设置
 
